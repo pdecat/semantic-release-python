@@ -29,7 +29,23 @@ test('test prepare functions', async () => {
   await expect(bDistPackage(setupPy, distDir)).resolves.toBe(undefined)
 })
 
-test.skipIf(!hasUv)('prepare a uv project without syncing its environment', async () => {
+// CI pipelines commonly export UV_FROZEN=true so that no job rewrites uv.lock, or UV_NO_SYNC=1 so
+// that no job installs dependencies. uv refuses `--no-sync` alongside the first and `--frozen`
+// alongside the second: the release must go through in every case.
+const uvEnvVars = ['UV_FROZEN', 'UV_NO_SYNC']
+test.skipIf(!hasUv).each([
+  ['without any of them', {}],
+  ['with UV_FROZEN=true', { UV_FROZEN: 'true' }],
+  ['with UV_NO_SYNC=1', { UV_NO_SYNC: '1' }]
+])('prepare a uv project without syncing its environment, %s', async (_, uvEnv) => {
+  const savedUvEnv = Object.fromEntries(uvEnvVars.map((name) => [name, process.env[name]]))
+  for (const name of uvEnvVars) {
+    if (uvEnv[name] === undefined) {
+      delete process.env[name]
+    } else {
+      process.env[name] = uvEnv[name]
+    }
+  }
   const dir = '.tmp/prepare-uv'
   const pyproject = `${dir}/pyproject.toml`
   fs.mkdirSync(dir, { recursive: true })
@@ -38,7 +54,7 @@ test.skipIf(!hasUv)('prepare a uv project without syncing its environment', asyn
     ['[project]', 'name = "semantic-release-uv-prepare-test"', 'version = "1.0.0"', 'requires-python = ">=3.9"', 'dependencies = []', ''].join('\n')
   )
   // The lock file is what tells the plugin the project is managed by uv
-  expect(spawnSync('uv', ['lock'], { cwd: dir }).status).toBe(0)
+  expect(spawnSync('uv', ['lock'], { cwd: dir, env: { ...process.env, UV_FROZEN: undefined } }).status).toBe(0)
 
   try {
     await prepare({ setupPy: pyproject, pypiPublish: false }, { nextRelease: { version }, logger: { log: () => {} } })
@@ -49,5 +65,12 @@ test.skipIf(!hasUv)('prepare a uv project without syncing its environment', asyn
     expect(fs.existsSync(`${dir}/.venv`)).toBe(false)
   } finally {
     fs.removeSync(dir)
+    for (const name of uvEnvVars) {
+      if (savedUvEnv[name] === undefined) {
+        delete process.env[name]
+      } else {
+        process.env[name] = savedUvEnv[name]
+      }
+    }
   }
 })
